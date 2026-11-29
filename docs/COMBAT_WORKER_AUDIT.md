@@ -148,3 +148,37 @@ From the repository root, `gradlew.bat --offline build -x test` built
 `build/libs/DistantHorizons-3.3.5_X100.jar` for Forge 1.7.10. The release
 build advanced the build number from X98 at the start of the work through
 X99 for the first build and X100 after the publication counter correction.
+
+## X101 cached loading and held zoom correction
+
+The 4kTest1 capture used X100 and Angelica X19. During the held zoom, desired
+sections rose from about 504 to about 1,915, while only 500-518 had buffers.
+Across the approximately 59-second refinement interval, 4,196 refreshes and
+only 153 initial/evicted meshes were admitted. Of the refreshes, 3,183 were
+neighbor-only. Existing cached terrain could be rebuilt continually while
+unbuilt finer children stayed behind coarser refresh candidates.
+
+The X100 queue separated nearby dirty sections from a coarse-first regular
+queue, but the regular queue mixed existing buffers with missing meshes. The
+corrected admission policy separates missing buffers from refreshes and admits
+four missing meshes per refresh when both have work. The share advances only
+for successful admissions and carries across ticks. Either group can use all
+capacity when the other is empty. Missing meshes retain coarse-first, then
+near-first ordering so joining fills coverage before finer descendants.
+Refreshes retain near-first ordering. Candidate selection and waiting work
+remain bounded by the configured worker count.
+
+MeshAdmissionTest exercises persistent coarse refresh traffic against fine zoom
+children, single-slot fairness, full use of capacity with only one group, and
+bounded nearest-candidate selection. Source invalidation revisions and the
+four-child visibility handoff still apply. Validate cached joins and hold zoom
+on one landmark for 30 seconds, checking desired_sections_with_buffer rises
+toward desired_sections while source refreshes continue. Compare startup with
+the same cache and location used for X89. The original 5-second startup target
+and live zoom completion time require an in-game retest of this build.
+Validation completed for X101. The full core run passed 135 existing tests and
+the first four scheduling regressions. The final focused run passed all five
+scheduling regressions. Forge checkDistantEffects passed 216,276 checks. The root
+production build passed and wrote build/libs/DistantHorizons-3.3.5_X101.jar,
+advancing the release counter from X100 to X101. The packaged scheduling class
+uses Java 8 bytecode. Live join and held-zoom timing are pending.

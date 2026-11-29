@@ -99,14 +99,14 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 	 */
 	private static final int SOURCE_REFRESH = 1;
 	private static final int NEIGHBOR_REFRESH = 2;
-	private static final int NEAR_REFRESH_DISTANCE = 1024;
+	private static final int MISSING_MESH_ADMISSION_SHARE = 4;
 	private final ConcurrentHashMap<Long, Integer> sectionsToReload = new ConcurrentHashMap<>();
 	private final LongAdder refreshNotifications = new LongAdder();
 	private final LongAdder buildsWithoutMesh = new LongAdder();
 	private volatile long initialMeshBuilds, dirtyMeshBuilds, refreshMeshBuilds;
 	private volatile long sourceMeshBuilds, neighborOnlyMeshBuilds, meshBackpressureTicks;
 	private final LongAdder coalescedRefreshes = new LongAdder();
-	private boolean preferUrgentForSingleSlot = true;
+	private int missingMeshAdmissions;
 	final LongAdder meshCancelledBeforeStart = new LongAdder();
 	final LongAdder meshPublishedWithPendingRefresh = new LongAdder();
 	final TerrainCacheDiagnostics.Work meshPublished = new TerrainCacheDiagnostics.Work();
@@ -843,39 +843,52 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 		}
 
 		int limit = Math.min(nodesNeedingLoading.size(), budget * 2 - waiting);
+		this.admitMeshes(this.selectMeshes(playerPos, nodesNeedingLoading, limit), executor, budget, limit);
+	}
+
+	/** Tree-thread selection: refresh traffic must leave room for cached coverage and zoom children. */
+	List<LodRenderSection> selectMeshes(DhBlockPos2D playerPos, Collection<LodRenderSection> candidates, int limit)
+	{
 		Comparator<LodRenderSection> nearFirst = Comparator.comparingInt(
 			section -> DhSectionPos.getChebyshevSignedBlockDistance(section.pos, playerPos));
 		Comparator<LodRenderSection> coarseFirst = Comparator.<LodRenderSection>comparingInt(
 			section -> DhSectionPos.getDetailLevel(section.pos)).reversed().thenComparing(nearFirst);
-		PriorityQueue<LodRenderSection> urgent = new PriorityQueue<>(limit, nearFirst.reversed());
-		PriorityQueue<LodRenderSection> regular = new PriorityQueue<>(limit, coarseFirst.reversed());
-		for (LodRenderSection section : nodesNeedingLoading)
+		PriorityQueue<LodRenderSection> missing = new PriorityQueue<>(limit, coarseFirst.reversed());
+		PriorityQueue<LodRenderSection> refresh = new PriorityQueue<>(limit, nearFirst.reversed());
+		for (LodRenderSection section : candidates)
 		{
 			if (section.isClosed()) continue;
-			PriorityQueue<LodRenderSection> queue = section.getRenderingEnabled() && section.isRenderDataDirty()
-				&& DhSectionPos.getChebyshevSignedBlockDistance(section.pos, playerPos) <= NEAR_REFRESH_DISTANCE
-				? urgent : regular;
+			PriorityQueue<LodRenderSection> queue = section.canRender() ? refresh : missing;
 			if (queue.size() < limit || queue.comparator().compare(section, queue.peek()) > 0)
 			{
 				if (queue.size() == limit) queue.poll();
 				queue.add(section);
 			}
 		}
-		ArrayList<LodRenderSection> urgentOrder = new ArrayList<>(urgent);
-		urgentOrder.sort(nearFirst);
-		ArrayList<LodRenderSection> regularOrder = new ArrayList<>(regular);
-		regularOrder.sort(coarseFirst);
-		// An ongoing burst of refreshes should still leave room for new coverage.
-		int urgentAllowance = regularOrder.isEmpty() ? limit : (budget - waiting) / 2;
-		if (!regularOrder.isEmpty() && !urgentOrder.isEmpty() && budget - waiting == 1)
+		ArrayList<LodRenderSection> missingOrder = new ArrayList<>(missing);
+		missingOrder.sort(coarseFirst);
+		ArrayList<LodRenderSection> refreshOrder = new ArrayList<>(refresh);
+		refreshOrder.sort(nearFirst);
+		ArrayList<LodRenderSection> selected = new ArrayList<>(limit);
+		int nextMissing = 0;
+		int nextRefresh = 0;
+		int missingAdmissions = this.missingMeshAdmissions;
+		while (selected.size() < limit && (nextMissing < missingOrder.size() || nextRefresh < refreshOrder.size()))
 		{
-			urgentAllowance = preferUrgentForSingleSlot ? 1 : 0;
-			preferUrgentForSingleSlot = !preferUrgentForSingleSlot;
+			// Keep the share across ticks, including when only one queue slot opens.
+			if (nextRefresh < refreshOrder.size()
+				&& (nextMissing >= missingOrder.size() || missingAdmissions >= MISSING_MESH_ADMISSION_SHARE))
+			{
+				selected.add(refreshOrder.get(nextRefresh++));
+				missingAdmissions = 0;
+			}
+			else
+			{
+				selected.add(missingOrder.get(nextMissing++));
+				missingAdmissions = Math.min(MISSING_MESH_ADMISSION_SHARE, missingAdmissions + 1);
+			}
 		}
-		int urgentFirst = Math.min(urgentAllowance, urgentOrder.size());
-		int attempted = admitMeshes(urgentOrder.subList(0, urgentFirst), executor, budget, limit);
-		attempted += admitMeshes(regularOrder, executor, budget, limit - attempted);
-		admitMeshes(urgentOrder.subList(urgentFirst, urgentOrder.size()), executor, budget, limit - attempted);
+		return selected;
 	}
 
 	private int admitMeshes(List<LodRenderSection> sections, PriorityTaskPicker.Executor executor, int maxWaiting, int limit)
@@ -887,8 +900,11 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 			attempted++;
 			int reasons = section.getRefreshReasons();
 			boolean hadBuffer = section.canRender();
-			if (section.uploadRenderDataToGpuAsync() && TerrainCacheDiagnostics.ENABLED)
+			if (section.uploadRenderDataToGpuAsync())
 			{
+				this.missingMeshAdmissions = hadBuffer ? 0
+					: Math.min(MISSING_MESH_ADMISSION_SHARE, this.missingMeshAdmissions + 1);
+				if (!TerrainCacheDiagnostics.ENABLED) continue;
 				if (!hadBuffer) initialMeshBuilds++;
 				else if (reasons == 0) dirtyMeshBuilds++;
 				else
