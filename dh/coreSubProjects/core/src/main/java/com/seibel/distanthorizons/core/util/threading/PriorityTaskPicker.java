@@ -123,7 +123,7 @@ public class PriorityTaskPicker
 			Executor next = null;
 			for (Executor executor : this.executors)
 			{
-				if (executor.taskQueue.isEmpty() || executor.isShutdown()) continue;
+				if (executor.isQueueEmpty() || executor.isShutdown()) continue;
 				if (!executor.canRun())
 				{
 					retry = true;
@@ -133,7 +133,7 @@ public class PriorityTaskPicker
 			}
 			if (next == null) break;
 
-			TrackedRunnable task = next.taskQueue.poll();
+			TrackedRunnable task = next.pollTask();
 			if (task == null) continue;
 			// Reserve the slot before the worker starts. A fast task can finish inside execute().
 			this.occupiedThreadsRef.incrementAndGet();
@@ -141,6 +141,7 @@ public class PriorityTaskPicker
 			try
 			{
 				next.runTask(task);
+				next.onTaskAdmitted(task);
 				next.lastDispatch = ++this.dispatchSequence;
 			}
 			catch (RejectedExecutionException e)
@@ -149,7 +150,7 @@ public class PriorityTaskPicker
 				this.occupiedThreadsRef.decrementAndGet();
 				if (!this.isShutDownRef.get() && !next.isShutdown())
 				{
-					next.taskQueue.add(task);
+					next.queueFor(task.priority).add(task);
 					retry = true;
 				}
 				break;
@@ -245,6 +246,9 @@ public class PriorityTaskPicker
 		private final String name;
 		
 		private final Queue<TrackedRunnable> taskQueue = new ConcurrentLinkedQueue<>();
+		private final Queue<TrackedRunnable> priorityQueue = new ConcurrentLinkedQueue<>();
+		// Accessed only by the task picker under its dispatch lock.
+		private int normalTasksBeforePriority;
 		
 		private final AtomicInteger runningTasksRef = new AtomicInteger(0);
 		private final AtomicInteger completedTasksRef = new AtomicInteger(0);
@@ -346,6 +350,13 @@ public class PriorityTaskPicker
 		
 		@Override
 		public void execute(@NotNull Runnable command)
+		{ this.enqueue(command, false); }
+
+		/** Shares this executor's worker budget with queued routine work. */
+		public void executePrioritized(@NotNull Runnable command)
+		{ this.enqueue(command, true); }
+
+		private void enqueue(Runnable command, boolean priority)
 		{
 			// needed so we don't try queuing tasks that will never be completed
 			if (this.threadPoolExecutor.isShutdown())
@@ -354,10 +365,33 @@ public class PriorityTaskPicker
 			}
 			
 			
-			this.taskQueue.add(new TrackedRunnable(this.parentTaskPicker, this, command));
+			this.queueFor(priority).add(new TrackedRunnable(this.parentTaskPicker, this, command, priority));
 			
 			// Attempt to start the task immediately
 			this.parentTaskPicker.tryStartNextTask();
+		}
+
+		private Queue<TrackedRunnable> queueFor(boolean priority)
+		{ return priority ? this.priorityQueue : this.taskQueue; }
+
+		private boolean isQueueEmpty()
+		{ return this.taskQueue.isEmpty() && this.priorityQueue.isEmpty(); }
+
+		private TrackedRunnable pollTask()
+		{
+			if (this.normalTasksBeforePriority == 0)
+			{
+				TrackedRunnable priorityTask = this.priorityQueue.poll();
+				if (priorityTask != null) return priorityTask;
+			}
+			TrackedRunnable routineTask = this.taskQueue.poll();
+			return routineTask != null ? routineTask : this.priorityQueue.poll();
+		}
+
+		private void onTaskAdmitted(TrackedRunnable task)
+		{
+			if (task.priority) this.normalTasksBeforePriority = 3;
+			else if (this.normalTasksBeforePriority > 0) this.normalTasksBeforePriority--;
 		}
 		
 		/** The passed in {@link Runnable} must be exactly the same as the one passed into {@link PriorityTaskPicker.Executor#execute(Runnable)} */
@@ -365,9 +399,14 @@ public class PriorityTaskPicker
 
 		public boolean removeIfQueued(@NotNull Runnable command)
 		{
-			for (TrackedRunnable task : this.taskQueue)
+			return removeIfQueued(this.taskQueue, command) || removeIfQueued(this.priorityQueue, command);
+		}
+
+		private static boolean removeIfQueued(Queue<TrackedRunnable> queue, Runnable command)
+		{
+			for (TrackedRunnable task : queue)
 			{
-				if (task.command == command) return this.taskQueue.remove(task);
+				if (task.command == command) return queue.remove(task);
 			}
 			return false;
 		}
@@ -376,7 +415,7 @@ public class PriorityTaskPicker
 		public void runTask(@NotNull Runnable command) { this.threadPoolExecutor.execute(command); }
 		
 		
-		public int getQueueSize() { return this.taskQueue.size(); }
+		public int getQueueSize() { return this.taskQueue.size() + this.priorityQueue.size(); }
 		/** number of threads */
 		public int getPoolSize() { return Config.Common.MultiThreading.numberOfThreads.get(); }
 		
@@ -390,7 +429,7 @@ public class PriorityTaskPicker
 		/** Will return NaN if nothing has been submitted yet */
 		public double getAverageRunTimeInMs() { return this.runTimeInMsRollingAverage.getAverage(); }
 		
-		public void clearQueue() { this.taskQueue.clear(); }
+		public void clearQueue() { this.taskQueue.clear(); this.priorityQueue.clear(); }
 		
 		public boolean canRun()
 		{
@@ -507,6 +546,7 @@ public class PriorityTaskPicker
 		
 		/** the runnable passed into {@link PriorityTaskPicker.Executor#execute(Runnable)} */
 		public final Runnable command;
+		public final boolean priority;
 		
 		
 		
@@ -514,11 +554,12 @@ public class PriorityTaskPicker
 		// constructor //
 		//=============//
 		
-		public TrackedRunnable(PriorityTaskPicker parentTaskPicker, Executor executor, Runnable command)
+		public TrackedRunnable(PriorityTaskPicker parentTaskPicker, Executor executor, Runnable command, boolean priority)
 		{
 			this.parentTaskPicker = parentTaskPicker;
 			this.executor = executor;
 			this.command = command;
+			this.priority = priority;
 		}
 		
 		

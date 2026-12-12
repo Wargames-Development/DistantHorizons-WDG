@@ -172,6 +172,15 @@ public class ChunkWrapper implements IChunkWrapper
 		this.chunkPos = new DhChunkPos(that.chunkPos.getX(), that.chunkPos.getZ());
 		this.biomeList = that.biomeList;
 	}
+
+	/** A Forge 1.7.10 terrain snapshot supplies its own blocks, heights and lights. */
+	protected ChunkWrapper(DhChunkPos pos, ILevelWrapper level, BiomeGenBase[] biomes)
+	{
+		this.chunk = null;
+		this.chunkPos = pos;
+		this.wrappedLevel = level;
+		this.biomeList = biomes;
+	}
 	#endif
 	
 	
@@ -207,7 +216,7 @@ public class ChunkWrapper implements IChunkWrapper
 	//region
 	
 	#if MC_VER <= MC_1_7_10
-	private static BiomeGenBase[] fillBiomeMap(Chunk chunk)
+	protected static BiomeGenBase[] fillBiomeMap(Chunk chunk)
 	{
 		// We must use World.getBiomeGenForCoords since mods like LOTR override those functions. Getting it from the chunk is incorrect.
 		BiomeGenBase[] biomeArray = new BiomeGenBase[LodUtil.CHUNK_WIDTH * LodUtil.CHUNK_WIDTH];
@@ -453,7 +462,7 @@ public class ChunkWrapper implements IChunkWrapper
 			#if MC_VER <= MC_1_7_10
 			return this.getExclusiveMaxBuildHeight() - 1; // highest usable Y in this chunk
 			#elif MC_VER <= MC_1_12_2
-			return this.chunk.getHeightValue(xRel, zRel);
+			return this.getLegacyHeight(xRel, zRel);
 			#else
 			return this.chunk.getOrCreateHeightmapUnprimed(Heightmap.Types.WORLD_SURFACE).getFirstAvailable(xRel, zRel);	
 			#endif
@@ -472,7 +481,7 @@ public class ChunkWrapper implements IChunkWrapper
 		if (this.lightBlockingHeightMap == null)
 		{
 			#if MC_VER <= MC_1_12_2
-			return this.chunk.getHeightValue(xRel, zRel);
+			return this.getLegacyHeight(xRel, zRel);
 			#else
 			return this.chunk.getOrCreateHeightmapUnprimed(Heightmap.Types.MOTION_BLOCKING).getFirstAvailable(xRel, zRel);
 			#endif
@@ -484,6 +493,10 @@ public class ChunkWrapper implements IChunkWrapper
 	}
 	
 	
+	#if MC_VER <= MC_1_12_2
+	protected int getLegacyHeight(int x, int z) { return this.chunk.getHeightValue(x, z); }
+	#endif
+
 	@Override
 	public IBiomeWrapper getBiome(int relX, int relY, int relZ)
 	{
@@ -521,8 +534,8 @@ public class ChunkWrapper implements IChunkWrapper
 		#if MC_VER <= MC_1_7_10
 		try
 		{
-			final Block block = this.chunk.getBlock(relX, relY, relZ);
-			final int meta = this.chunk.getBlockMetadata(relX, relY, relZ);
+			final Block block = this.getLegacyBlock(relX, relY, relZ);
+			final int meta = this.getLegacyBlockMetadata(relX, relY, relZ);
 			return BlockStateWrapper.fromBlockState(block, meta, this.wrappedLevel);
 		}
 		catch (Exception e)
@@ -569,8 +582,8 @@ public class ChunkWrapper implements IChunkWrapper
 		#if MC_VER <= MC_1_7_10
 		try
 		{
-			final Block block = this.chunk.getBlock(relX, relY, relZ);
-			final int meta = this.chunk.getBlockMetadata(relX, relY, relZ);
+			final Block block = this.getLegacyBlock(relX, relY, relZ);
+			final int meta = this.getLegacyBlockMetadata(relX, relY, relZ);
 			return BlockStateWrapper.fromBlockState(block, meta, this.wrappedLevel, guess);
 		}
 		catch (Exception e)
@@ -608,6 +621,11 @@ public class ChunkWrapper implements IChunkWrapper
 		#endif
 	}
 	
+	#if MC_VER <= MC_1_7_10
+	protected Block getLegacyBlock(int x, int y, int z) { return this.chunk.getBlock(x, y, z); }
+	protected int getLegacyBlockMetadata(int x, int y, int z) { return this.chunk.getBlockMetadata(x, y, z); }
+	#endif
+
 	@Override
 	public IMutableBlockPosWrapper getMutableBlockPosWrapper() { return MUTABLE_BLOCK_POS_WRAPPER_REF.get(); }
 	

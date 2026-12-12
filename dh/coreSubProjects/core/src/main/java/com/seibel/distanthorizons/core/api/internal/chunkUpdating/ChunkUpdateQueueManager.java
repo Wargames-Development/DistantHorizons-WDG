@@ -14,6 +14,7 @@ import com.seibel.distanthorizons.core.logging.f3.F3Screen;
 import com.seibel.distanthorizons.core.pos.DhChunkPos;
 import com.seibel.distanthorizons.core.util.LodUtil;
 import com.seibel.distanthorizons.core.util.ThreadUtil;
+import com.seibel.distanthorizons.core.util.threading.PriorityTaskPicker;
 import com.seibel.distanthorizons.core.util.threading.ThreadPoolUtil;
 import com.seibel.distanthorizons.core.world.EWorldEnvironment;
 import com.seibel.distanthorizons.core.logging.DhLogger;
@@ -25,8 +26,12 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.*;
+import java.util.function.BooleanSupplier;
 
 
 /**
@@ -52,6 +57,7 @@ public class ChunkUpdateQueueManager implements AutoCloseable
 	
 	/** how long to wait between queue checks if the queue was empty */
 	private static final int PROCESS_QUEUE_DELAY_MS = 50;
+	private static final int MAX_ACTIVE_CHANGED_CHUNKS = 4;
 	
 	
 	
@@ -60,6 +66,11 @@ public class ChunkUpdateQueueManager implements AutoCloseable
 	
 	
 	private final Set<DhChunkPos> ignoredChunkPosSet = Collections.newSetFromMap(new ConcurrentHashMap<>());
+	// Guarded by this manager's monitor. Workers for the same position must publish in order.
+	private final Set<DhChunkPos> activeChangedChunks = new HashSet<>();
+	private final Map<DhChunkPos, Integer> activeRoutineChunks = new HashMap<>();
+	private final Map<DhChunkPos, ChunkUpdateData> routineAfterChange = new HashMap<>();
+	private volatile boolean closed;
 	
 	private final ExecutorService queueingThread;
 	
@@ -107,18 +118,79 @@ public class ChunkUpdateQueueManager implements AutoCloseable
 	//==================//
 	//region
 	
-	public boolean contains(DhChunkPos pos) 
+	public synchronized boolean contains(DhChunkPos pos)
 	{ 
 		return this.updateQueue.contains(pos)
 			|| this.ignoredChunkPosSet.contains(pos)	
-			|| this.preUpdateQueue.contains(pos); 
+			|| this.preUpdateQueue.contains(pos);
+	}
+
+	public synchronized boolean canQueueChangedChunk(DhChunkPos pos)
+	{
+		return !this.closed && !this.ignoredChunkPosSet.contains(pos)
+			&& this.activeChangedChunks.size() < MAX_ACTIVE_CHANGED_CHUNKS
+			&& !this.activeChangedChunks.contains(pos) && !this.activeRoutineChunks.containsKey(pos);
+	}
+
+	public boolean tryQueueChangedChunk(IChunkWrapper snapshot, IDhLevel level, BooleanSupplier levelIsCurrent)
+	{
+		PriorityTaskPicker.Executor executor = ThreadPoolUtil.getChunkToLodBuilderExecutor();
+		if (executor == null) return false;
+		DhChunkPos pos = snapshot.getChunkPos();
+		synchronized (this)
+		{
+			if (!this.canQueueChangedChunk(pos)) return false;
+			this.activeChangedChunks.add(pos);
+			this.preUpdateQueue.remove(pos);
+			this.updateQueue.remove(pos);
+			this.queuedChunkWrapperByChunkPos.invalidate(pos);
+		}
+		try
+		{
+			executor.executePrioritized(() ->
+			{
+				try
+				{
+					if (this.closed || !levelIsCurrent.getAsBoolean()) return;
+					snapshot.createDhHeightMaps();
+					int hash = snapshot.getBlockBiomeHashCode();
+					if (this.closed || !levelIsCurrent.getAsBoolean()) return;
+					level.updateBeaconBeamsForChunk(snapshot, new ArrayList<>(0));
+					// The routine hash samples only part of the chunk. A recorded edit
+					// can affect an unsampled block, so always convert this snapshot.
+					level.updateChunkAsync(snapshot, hash);
+				}
+				catch (RuntimeException ex)
+				{
+					LOGGER.error("Unable to rebuild changed LOD chunk ["+pos+"].", ex);
+				}
+				finally
+				{
+					this.finishChangedChunk(pos);
+				}
+			});
+			return true;
+		}
+		catch (RejectedExecutionException ex)
+		{
+			this.finishChangedChunk(pos);
+			return false;
+		}
+	}
+
+	private synchronized void finishChangedChunk(DhChunkPos pos)
+	{
+		this.activeChangedChunks.remove(pos);
+		ChunkUpdateData deferred = this.routineAfterChange.remove(pos);
+		if (deferred != null) this.addItemToPreUpdateQueue(pos, deferred);
 	}
 	
-	public void clear()
+	public synchronized void clear()
 	{
 		this.updateQueue.clear();
 		this.preUpdateQueue.clear();
 		this.ignoredChunkPosSet.clear();
+		this.routineAfterChange.clear();
 	}
 	public int getQueuedCount() { return this.updateQueue.getQueuedCount() + this.preUpdateQueue.getQueuedCount(); }
 	
@@ -138,8 +210,15 @@ public class ChunkUpdateQueueManager implements AutoCloseable
 	public void addItemToUpdateQueue(DhChunkPos pos, ChunkUpdateData updateData)
 	{ this.addItemToQueue(pos, updateData, this.updateQueue); }
 	
-	private void addItemToQueue(DhChunkPos pos, ChunkUpdateData updateData, ChunkPosQueue queue)
+	private synchronized void addItemToQueue(DhChunkPos pos, ChunkUpdateData updateData, ChunkPosQueue queue)
 	{
+		if (this.closed) return;
+		if (this.activeChangedChunks.contains(pos))
+		{
+			// A save may observe a later edit that never sent a block notification.
+			this.routineAfterChange.put(pos, updateData);
+			return;
+		}
 		int remainingSlots = this.maxSize - this.getQueuedCount();
 		
 		// If no slots are left, get one by removing the item furthest from the center
@@ -296,7 +375,7 @@ public class ChunkUpdateQueueManager implements AutoCloseable
 	
 	private void processQueuedChunkPreUpdate()
 	{
-		ChunkUpdateData preUpdateData = this.preUpdateQueue.popClosest();
+		ChunkUpdateData preUpdateData = this.popRoutineChunk(this.preUpdateQueue);
 		if (preUpdateData == null)
 		{
 			return;
@@ -304,10 +383,10 @@ public class ChunkUpdateQueueManager implements AutoCloseable
 		
 		IDhLevel dhLevel = preUpdateData.dhLevel;
 		IChunkWrapper chunkWrapper = preUpdateData.chunkWrapper;
-		chunkWrapper.createDhHeightMaps();
 		
 		try
 		{
+			chunkWrapper.createDhHeightMaps();
 			// check if this chunk has been converted into an LOD already
 			boolean checkChunkHash = !Config.Common.LodBuilding.disableUnchangedChunkCheck.get();
 			if (checkChunkHash)
@@ -329,11 +408,30 @@ public class ChunkUpdateQueueManager implements AutoCloseable
 		{
 			LOGGER.error("Unexpected error when pre-updating chunk at pos: [" + chunkWrapper.getChunkPos() + "]", e);
 		}
+		finally
+		{
+			this.finishRoutineChunk(chunkWrapper.getChunkPos());
+		}
+	}
+
+	private synchronized ChunkUpdateData popRoutineChunk(ChunkPosQueue queue)
+	{
+		if (this.closed) return null;
+		ChunkUpdateData data = queue.popClosest();
+		if (data == null) return null;
+		DhChunkPos pos = data.chunkWrapper.getChunkPos();
+		this.activeRoutineChunks.merge(pos, 1, Integer::sum);
+		return data;
+	}
+
+	private synchronized void finishRoutineChunk(DhChunkPos pos)
+	{
+		this.activeRoutineChunks.computeIfPresent(pos, (key, count) -> count == 1 ? null : count - 1);
 	}
 	
 	private void tryDispatchReadyChunkUpdate()
 	{
-		ChunkUpdateData updateData = this.updateQueue.popClosest();
+		ChunkUpdateData updateData = this.popRoutineChunk(this.updateQueue);
 		if (updateData == null)
 		{
 			return;
@@ -344,25 +442,39 @@ public class ChunkUpdateQueueManager implements AutoCloseable
 		long updateWaitNanoTime = System.nanoTime() - updateData.firstQueuedNanoTime;
 		if (updateWaitNanoTime < UPDATE_DEBOUNCE_NANOS)
 		{
-			this.updateQueue.addItem(updateData.chunkWrapper.getChunkPos(), updateData);
+			this.requeueRoutineChunk(updateData);
 			return;
 		}
 		
 		AbstractExecutorService executor = ThreadPoolUtil.getChunkToLodBuilderExecutor();
 		if (executor == null)
 		{
-			this.updateQueue.addItem(updateData.chunkWrapper.getChunkPos(), updateData);
+			this.requeueRoutineChunk(updateData);
 			return;
 		}
 		
 		try
 		{
-			executor.execute(() -> this.processChunkUpdate(updateData));
+			executor.execute(() ->
+			{
+				try { this.processChunkUpdate(updateData); }
+				finally
+				{
+					this.finishRoutineChunk(updateData.chunkWrapper.getChunkPos());
+				}
+			});
 		}
 		catch (RejectedExecutionException ignore)
 		{
-			this.updateQueue.addItem(updateData.chunkWrapper.getChunkPos(), updateData);
+			this.requeueRoutineChunk(updateData);
 		}
+	}
+
+	private synchronized void requeueRoutineChunk(ChunkUpdateData data)
+	{
+		DhChunkPos pos = data.chunkWrapper.getChunkPos();
+		if (!this.closed) this.updateQueue.addItem(pos, data);
+		this.finishRoutineChunk(pos);
 	}
 	
 	private void processChunkUpdate(ChunkUpdateData updateData)
@@ -468,7 +580,13 @@ public class ChunkUpdateQueueManager implements AutoCloseable
 	//region
 	
 	@Override
-	public void close() { this.queueingThread.shutdownNow(); }
+	public synchronized void close()
+	{
+		this.closed = true;
+		this.queueingThread.shutdownNow();
+		this.clear();
+		this.queuedChunkWrapperByChunkPos.invalidateAll();
+	}
 	
 	//endregion
 	

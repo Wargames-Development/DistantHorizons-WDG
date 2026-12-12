@@ -1,6 +1,5 @@
 package com.seibel.distanthorizons.core.api.internal.chunkUpdating;
 
-import com.seibel.distanthorizons.core.api.internal.SharedApi;
 import com.seibel.distanthorizons.core.pos.DhChunkPos;
 import org.jetbrains.annotations.Nullable;
 
@@ -39,14 +38,14 @@ public class ChunkPosQueue
 	
 	public boolean contains(DhChunkPos pos) { return this.updateDataByChunkPos.containsKey(pos); }
 	
-	public void clear()
+	public synchronized void clear()
 	{
 		this.updateDataByChunkPos.clear();
 		this.closestQueue.clear();
 		this.furthestQueue.clear();
 	}
 	
-	public void addItem(DhChunkPos pos, ChunkUpdateData updateData)
+	public synchronized void addItem(DhChunkPos pos, ChunkUpdateData updateData)
 	{
 		if (this.updateDataByChunkPos.containsKey(pos))
 		{
@@ -59,6 +58,13 @@ public class ChunkPosQueue
 	}
 	
 	public int getQueuedCount() { return this.updateDataByChunkPos.size(); }
+
+	public synchronized void remove(DhChunkPos pos)
+	{
+		if (this.updateDataByChunkPos.remove(pos) == null) return;
+		this.closestQueue.remove(pos);
+		this.furthestQueue.remove(pos);
+	}
 	
 	public boolean isEmpty() { return this.updateDataByChunkPos.isEmpty(); }
 	
@@ -68,7 +74,7 @@ public class ChunkPosQueue
 	// position methods //
 	//==================//
 	
-	public void setCenter(DhChunkPos newCenter)
+	public synchronized void setCenter(DhChunkPos newCenter)
 	{
 		// if the rebuild time takes too long 
 		// (in James' testing a queue of 500 items only took around 0.1 milliseconds)
@@ -90,7 +96,7 @@ public class ChunkPosQueue
 		}
 	}
 	
-	public ChunkUpdateData popClosest()
+	public synchronized ChunkUpdateData popClosest()
 	{
 		if (this.closestQueue.isEmpty())
 		{
@@ -107,7 +113,7 @@ public class ChunkPosQueue
 		return this.updateDataByChunkPos.remove(closest);
 	}
 	@Nullable
-	public ChunkUpdateData popFurthest()
+	public synchronized ChunkUpdateData popFurthest()
 	{
 		if (this.furthestQueue.isEmpty())
 		{

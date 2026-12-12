@@ -3,6 +3,9 @@ package com.seibel.distanthorizons.core;
 import com.seibel.distanthorizons.core.config.Config;
 import com.seibel.distanthorizons.core.config.eventHandlers.presets.ThreadPresetConfigEventHandler;
 import com.seibel.distanthorizons.core.util.threading.PriorityTaskPicker;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.Future;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Semaphore;
@@ -12,6 +15,42 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 public class RenderLoaderPriorityTest {
+    @Test public void changedChunksPassRoutineBacklogWhileRoutineWorkKeepsItsShare() throws Exception {
+        assertTrue(ThreadPresetConfigEventHandler.getDefaultThreadCount() > 0);
+        int previousThreads = Config.Common.MultiThreading.numberOfThreads.get();
+        Config.Common.MultiThreading.numberOfThreads.setWithoutFiringEvents(1);
+        PriorityTaskPicker picker = new PriorityTaskPicker();
+        CountDownLatch running = new CountDownLatch(1);
+        CountDownLatch finished = new CountDownLatch(10);
+        Semaphore release = new Semaphore(0);
+        try {
+            PriorityTaskPicker.Executor builder = picker.createExecutor("LOD Builder");
+            List<String> order = new ArrayList<>();
+            builder.execute(() -> {
+                running.countDown();
+                release.acquireUninterruptibly();
+            });
+            assertTrue(running.await(5, TimeUnit.SECONDS));
+            for (int i = 0; i < 7; i++) {
+                String label = "routine" + i;
+                builder.execute(() -> { order.add(label); finished.countDown(); });
+            }
+            for (int i = 0; i < 3; i++) {
+                String label = "changed" + i;
+                builder.executePrioritized(() -> { order.add(label); finished.countDown(); });
+            }
+            assertEquals(10, builder.getQueueSize());
+            release.release();
+            assertTrue(finished.await(5, TimeUnit.SECONDS));
+            assertEquals(Arrays.asList("changed0", "routine0", "routine1", "routine2",
+                "changed1", "routine3", "routine4", "routine5", "changed2", "routine6"), order);
+        } finally {
+            release.release();
+            picker.shutdownNow();
+            Config.Common.MultiThreading.numberOfThreads.setWithoutFiringEvents(previousThreads);
+        }
+    }
+
     @Test public void aBurstOfMeshWorkYieldsTheNextSlotToWaitingIo() throws Exception {
         assertTrue(ThreadPresetConfigEventHandler.getDefaultThreadCount() > 0);
         PriorityTaskPicker picker = new PriorityTaskPicker();

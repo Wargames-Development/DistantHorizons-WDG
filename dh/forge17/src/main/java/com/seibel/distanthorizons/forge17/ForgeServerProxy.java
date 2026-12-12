@@ -31,6 +31,7 @@ import cpw.mods.fml.common.gameevent.TickEvent;
 
 public class ForgeServerProxy implements AbstractModInitializer.IEventProxy
 {
+	private static final ServerTerrainUpdates TERRAIN_UPDATES = new ServerTerrainUpdates();
     private final boolean isDedicated;
 	
 	
@@ -71,6 +72,7 @@ public class ForgeServerProxy implements AbstractModInitializer.IEventProxy
 	
 	public static void serverStopping()
 	{
+		TERRAIN_UPDATES.clear();
 		ServerThreadTaskHandler.INSTANCE.cancelPendingTasks();
 		DhRadarTerrainApi.serverStopping();
 	}
@@ -108,6 +110,7 @@ public class ForgeServerProxy implements AbstractModInitializer.IEventProxy
 		else
 		{
 			ServerThreadTaskHandler.INSTANCE.runTasks();
+			TERRAIN_UPDATES.tick();
 		}
 	}
 
@@ -121,6 +124,7 @@ public class ForgeServerProxy implements AbstractModInitializer.IEventProxy
 	    {
             ServerLevelWrapper.getWrapper((WorldServer)GetEventLevel(event)).refreshLodBorder();
 			ServerApi.INSTANCE.serverLevelLoadEvent(getServerLevelWrapper((WorldServer) GetEventLevel(event)));
+			TERRAIN_UPDATES.attach((WorldServer) event.world);
 		}
 	}
 
@@ -133,6 +137,7 @@ public class ForgeServerProxy implements AbstractModInitializer.IEventProxy
 		if (GetEventLevel(event) instanceof WorldServer)
 	    {
 			// DH indexes loaded levels by wrapper identity, including during unload.
+			TERRAIN_UPDATES.detach((WorldServer) event.world);
 			ServerApi.INSTANCE.serverLevelUnloadEvent(getServerLevelWrapper((WorldServer) GetEventLevel(event)));
 		}
 	}

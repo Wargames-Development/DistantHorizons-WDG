@@ -43,6 +43,7 @@ import com.seibel.distanthorizons.core.wrapperInterfaces.chunk.IChunkWrapper;
 import com.seibel.distanthorizons.core.wrapperInterfaces.minecraft.IMinecraftRenderWrapper;
 import com.seibel.distanthorizons.core.wrapperInterfaces.world.IClientLevelWrapper;
 import com.seibel.distanthorizons.core.wrapperInterfaces.world.ILevelWrapper;
+import com.seibel.distanthorizons.core.wrapperInterfaces.world.IServerLevelWrapper;
 import com.seibel.distanthorizons.coreapi.DependencyInjection.ApiEventInjector;
 import com.seibel.distanthorizons.core.logging.DhLogger;
 import org.jetbrains.annotations.Nullable;
@@ -205,9 +206,7 @@ public class SharedApi
 	private void applyChunkUpdate(DhChunkPos pos, ILevelWrapper levelWrapper, boolean waitForLoadedWorld,
 								  IChunkWrapper chunkWrapper, Supplier<IChunkWrapper> snapshot)
 	{
-        com.seibel.distanthorizons.core.generation.WorldBorderBounds border=levelWrapper.getDhLevel()==null
-            ?levelWrapper.getLodGenerationBounds():levelWrapper.getDhLevel().getLodGenerationBounds();
-        if(border!=null&&!border.intersectsChunk(pos.getX(),pos.getZ()))return;
+		if (!isChunkWithinBorder(pos, levelWrapper)) return;
 		AbstractDhWorld dhWorld = SharedApi.getAbstractDhWorld();
 		if (dhWorld == null)
 		{
@@ -289,6 +288,34 @@ public class SharedApi
 		
 		
 		queueChunkUpdate(chunkManager, chunkWrapper != null ? chunkWrapper : snapshot.get(), dhLevel);
+	}
+
+	/** Returns false if the server should retry this position on a later tick. */
+	public boolean applyChangedServerChunk(DhChunkPos pos, IServerLevelWrapper levelWrapper, Supplier<IChunkWrapper> capture)
+	{
+		if (!isChunkWithinBorder(pos, levelWrapper)
+			|| DhApiWorldProxy.INSTANCE.tryGetReadOnly()
+			|| IgnoredDimensionCsvHandler.INSTANCE.dimensionNameShouldBeIgnored(levelWrapper.getDimensionName()))
+		{
+			return true;
+		}
+
+		AbstractDhWorld world = SharedApi.getAbstractDhWorld();
+		IDhLevel level = world == null ? null : world.getLevel(levelWrapper);
+		if (level == null) return false;
+		ChunkUpdateQueueManager manager = WORLD_CHUNK_UPDATE_MANAGER.getByLevelWrapper(levelWrapper);
+		if (manager == null || !manager.canQueueChangedChunk(pos)) return false;
+		IChunkWrapper snapshot = capture.get();
+		return snapshot == null || manager.tryQueueChangedChunk(snapshot, level,
+			() -> SharedApi.getAbstractDhWorld() == world && world.getLevel(levelWrapper) == level);
+	}
+
+	private static boolean isChunkWithinBorder(DhChunkPos pos, ILevelWrapper levelWrapper)
+	{
+		IDhLevel level = levelWrapper.getDhLevel();
+		com.seibel.distanthorizons.core.generation.WorldBorderBounds border =
+			level == null ? levelWrapper.getLodGenerationBounds() : level.getLodGenerationBounds();
+		return border == null || border.intersectsChunk(pos.getX(), pos.getZ());
 	}
 	
 	private static void queueChunkUpdate(ChunkUpdateQueueManager chunkManager, IChunkWrapper chunkWrapper, IDhLevel dhLevel)
