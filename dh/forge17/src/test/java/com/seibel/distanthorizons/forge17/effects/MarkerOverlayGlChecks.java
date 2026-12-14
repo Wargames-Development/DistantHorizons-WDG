@@ -38,6 +38,7 @@ final class MarkerOverlayGlChecks {
         GL11.glClearColor(0,0,0,1);GL11.glClear(GL11.GL_COLOR_BUFFER_BIT);
         DhApiMat4f identity=new DhApiMat4f();
         identity.m00=identity.m11=identity.m22=identity.m33=1;
+        int visible,hidden;
         try(ModelCapture capture=new ModelCapture()) {
             try(ModelCapture.OverlayPass pass=capture.overlays(target,16,16,identity,identity,depthTexture,depthTexture,false)) {
                 fill(pass,identity,0,4,1,0);
@@ -45,8 +46,14 @@ final class MarkerOverlayGlChecks {
                 fill(pass,identity,8,12,0,1);
                 pass.startMarkers(identity);
                 pass.marker(0,0,4,16,.25F,.25F,0,0);
+                visible=MarkerOverlayApi.beginVisibility(0);
                 pass.marker(4,0,8,16,.25F,.25F,0,0);
+                GL15.glEndQuery(GL15.GL_SAMPLES_PASSED);
+                hidden=MarkerOverlayApi.beginVisibility(1);
                 pass.marker(8,0,12,16,.75F,.75F,0,0);
+                GL15.glEndQuery(GL15.GL_SAMPLES_PASSED);
+                check(GL15.glGetQueryObjecti(visible,GL15.GL_QUERY_RESULT)>0,"visible marker samples");
+                check(GL15.glGetQueryObjecti(hidden,GL15.GL_QUERY_RESULT)==0,"terrain hides marker samples");
                 pass.endComposite();
                 fill(pass,identity,2,6,.5F,0);
                 pass.startMarkers(identity);
@@ -62,6 +69,19 @@ final class MarkerOverlayGlChecks {
             pixel(5,128,128);
             pixel(7,0,255);
             pixel(9,0,0);
+            // A HUD glyph is elsewhere on the screen. Its own pixel depth must not decide visibility.
+            GL11.glViewport(0,0,16,16);
+            GL11.glDisable(GL11.GL_TEXTURE_2D);
+            GL11.glColor4f(1,0,0,1);
+            GL30.glBeginConditionalRender(visible,GL30.GL_QUERY_WAIT);
+            GL11.glRectf(.5F,-1,.75F,1);
+            GL30.glEndConditionalRender();
+            GL30.glBeginConditionalRender(hidden,GL30.GL_QUERY_WAIT);
+            GL11.glRectf(.75F,-1,1,1);
+            GL30.glEndConditionalRender();
+            pixel(13,255,0);
+            pixel(15,0,0);
+            check(GL11.glGetError()==GL11.GL_NO_ERROR,"conditional HUD render");
             try(ModelCapture.OverlayPass pass=capture.overlays(target,16,16,identity,identity,depthTexture,depthTexture,false)) {
                 check(pass.begin(0,0,4,16,identity),"partial capture started");
             }

@@ -7,6 +7,7 @@ import cpw.mods.fml.relauncher.Side;
 import cpw.mods.fml.relauncher.SideOnly;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.IntConsumer;
 import net.minecraft.client.Minecraft;
 import org.lwjgl.opengl.*;
 
@@ -18,14 +19,26 @@ public final class MarkerOverlayApi {
     private static final List<Marker> batch=new ArrayList<>(16);
     private static final ModelCapture capture=new ModelCapture();
     private static boolean failed;
+    private static final int[] visibilityQueries = new int[128];
     private static final List<Beam> beams=new ArrayList<>();
     private MarkerOverlayApi() { }
     /** True means DH owns this glyph for this frame, including unknown coverage. */
     public static boolean enqueue(Object world,double x,double y,double z,double radius,int left,int bottom,int right,int top,Runnable draw) {
+        return enqueueWithVisibility(world,x,y,z,radius,left,bottom,right,top,draw,null);
+    }
+    /** Optional companion HUD hook. A positive query is valid for conditional rendering
+     * until the next world frame. Zero means render normally, -1 means withheld. */
+    public static boolean enqueueWithVisibility(Object world,double x,double y,double z,double radius,
+            int left,int bottom,int right,int top,Runnable draw,IntConsumer visibility) {
         ActorRenderer owner=ActorRenderer.INSTANCE;
         if(failed || owner==null || !owner.cameraReady(world)) return false;
-        if(draw==null || !Double.isFinite(x+y+z+radius) || radius<0 || radius>128 || pending.size()>=128) return true;
-        pending.add(new Marker(world,x,y,z,radius,left,bottom,right,top,draw));return true;
+        if(visibility!=null) visibility.accept(-1);
+        if(draw==null || !Double.isFinite(x+y+z+radius) || radius<0 || radius>128 || pending.size()>=visibilityQueries.length) return true;
+        Marker marker=new Marker(world,x,y,z,radius,left,bottom,right,top,draw);
+        marker.visibility=visibility;
+        marker.slot=pending.size();
+        pending.add(marker);
+        return true;
     }
     static void reset() { pending.clear();beams.clear();batch.clear(); }
     static void draw() {
@@ -64,12 +77,26 @@ public final class MarkerOverlayApi {
         pass.startMarkers(view.inverse);
         try {
             for(Marker marker:batch) {
-                pass.marker(marker.left,marker.bottom,marker.right,marker.top,marker.front,marker.centre,marker.anchorX,marker.anchorY);
+                int query=marker.visibility==null ? 0 : beginVisibility(marker.slot);
+                try {
+                    pass.marker(marker.left,marker.bottom,marker.right,marker.top,marker.front,marker.centre,marker.anchorX,marker.anchorY);
+                } finally {
+                    if(query!=0) GL15.glEndQuery(GL15.GL_SAMPLES_PASSED);
+                }
+                if(marker.visibility!=null) marker.visibility.accept(query);
             }
         } finally {
             pass.endComposite();
             batch.clear();
         }
+    }
+    // Measure fragments surviving the actual composite shader, never the unoccluded capture.
+    static int beginVisibility(int slot) {
+        if(GL15.glGetQueryi(GL15.GL_SAMPLES_PASSED,GL15.GL_CURRENT_QUERY)!=0) return 0;
+        if(visibilityQueries[slot]==0) visibilityQueries[slot]=GL15.glGenQueries();
+        int query=visibilityQueries[slot];
+        if(query!=0) GL15.glBeginQuery(GL15.GL_SAMPLES_PASSED,query);
+        return query;
     }
     /** Optional WGMap beam handoff. Callback draws absolute world geometry on this frame only.
      * Unlike BVR glyphs, every beam fragment retains its physical destination depth. */
@@ -142,6 +169,8 @@ public final class MarkerOverlayApi {
         final Object world;final double x,y,z,radius;final Runnable draw;
         int left,bottom,right,top;
         float front,centre,anchorX,anchorY;
+        IntConsumer visibility;
+        int slot;
         Marker(Object world,double x,double y,double z,double radius,int left,int bottom,int right,int top,Runnable draw) { this.world=world;this.x=x;this.y=y;this.z=z;this.radius=radius;this.left=left;this.bottom=bottom;this.right=right;this.top=top;this.draw=draw; }
         boolean prepare(MarkerView view) {
             left=Math.max(0,left);bottom=Math.max(0,bottom);
