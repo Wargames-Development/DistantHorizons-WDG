@@ -89,6 +89,10 @@ final class ServerChunkSnapshot extends ChunkWrapper
 	@Override
 	public List<BeaconBeamDTO> getAllActiveBeacons(ArrayList<IChunkWrapper> neighbors) { return this.beacons; }
 
+	// The inherited getHeight() reads the live chunk, which snapshots never retain.
+	@Override
+	public int getHeight() { return this.terrain.height; }
+
 	@Override
 	public int getExclusiveMaxBuildHeight() { return this.terrain.height; }
 

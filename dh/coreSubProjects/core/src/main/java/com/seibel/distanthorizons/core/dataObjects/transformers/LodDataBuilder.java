@@ -73,13 +73,6 @@ public class LodDataBuilder
 		int sectionPosZ = getXOrZSectionPosFromChunkPos(chunkWrapper.getChunkPos().getZ());
 		long pos = DhSectionPos.encode(DhSectionPos.SECTION_BLOCK_DETAIL_LEVEL, sectionPosX, sectionPosZ);
 		
-		FullDataSourceV2 dataSource = FullDataSourceV2.createEmpty(pos);
-		dataSource.isEmpty = false; // this will be set to "true" if any blocks are found
-		// chunk updates always propagate up
-		dataSource.applyToParent = true;
-		
-		
-		
 		// compute the chunk dataSource offset
 		// this offset is used to determine where in the dataSource this chunk's data should go
 		
@@ -117,8 +110,12 @@ public class LodDataBuilder
 		
 		EDhApiWorldCompressionMode worldCompressionMode = Config.Common.LodBuilding.worldCompression.get();
 		
+		FullDataSourceV2 dataSource = FullDataSourceV2.createEmpty(pos);
 		try
 		{
+			dataSource.isEmpty = false;
+			dataSource.applyToParent = true;
+
 			IMutableBlockPosWrapper mcBlockPos = chunkWrapper.getMutableBlockPosWrapper();
 			IBlockStateWrapper previousBlockState = null;
 			
@@ -266,8 +263,14 @@ public class LodDataBuilder
 		}
 		catch (DataCorruptedException e)
 		{
+			dataSource.close();
 			LOGGER.error("Unable to convert chunk at pos ["+chunkWrapper.getChunkPos()+"] to an LOD. Error: "+e.getMessage(), e);
 			return null;
+		}
+		catch (RuntimeException | Error e)
+		{
+			dataSource.close();
+			throw e;
 		}
 		
 		return dataSource;
