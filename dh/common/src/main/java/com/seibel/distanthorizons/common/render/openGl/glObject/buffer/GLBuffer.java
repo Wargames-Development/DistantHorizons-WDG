@@ -178,6 +178,7 @@ public class GLBuffer implements AutoCloseable
 			
 			
 			this.bufferStorage = asBufferStorage;
+			this.size = 0;
 			bufferCount.getAndIncrement();
 			
 			PhantomReference<GLBuffer> phantom = new PhantomReference<>(this, PHANTOM_REFERENCE_QUEUE);
@@ -342,8 +343,6 @@ public class GLBuffer implements AutoCloseable
 		LodUtil.assertTrue(this.bufferStorage, "Buffer is not bufferStorage but its trying to use bufferStorage upload method!");
 		
 		int bbSize = bb.limit() - bb.position();
-		this.destroyOldAndCreate(true);
-		this.bind();
 		LWJGL.glBufferStorage(this.getBufferBindingTarget(), bb, 0);
 		this.size = bbSize;
 	}
@@ -439,25 +438,14 @@ public class GLBuffer implements AutoCloseable
 	 */
 	private void createOrChangeBufferTypeForUpload(EDhApiGpuUploadMethod uploadMethod)
 	{
-		// create/change the buffer type if necessary
-		if (uploadMethod.useBufferStorage != this.bufferStorage)
+		// The constructor already allocated a name. Only a populated immutable
+		// store needs a replacement for another upload of the same type.
+		if (this.id == 0 || uploadMethod.useBufferStorage != this.bufferStorage
+			|| (this.bufferStorage && this.size != 0))
 		{
-			// recreate if the buffer storage type changed
-			this.bind();
 			this.destroyOldAndCreate(uploadMethod.useBufferStorage);
-			this.bind();
 		}
-		else
-		{
-			// Prevent uploading to the null buffer (ID 0).
-			// This can happen if the buffer was deleted previously.
-			if (this.id == 0)
-			{
-				this.destroyOldAndCreate(this.bufferStorage);
-			}
-			
-			this.bind();
-		}
+		this.bind();
 	}
 	
 	/**

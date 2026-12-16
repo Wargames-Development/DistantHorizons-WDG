@@ -176,6 +176,10 @@ public final class ActorRenderer {
     }
     private boolean owned() { return PlayerClient.INSTANCE!=null && PlayerClient.INSTANCE.ownsLegacy(); }
     boolean cameraReady(Object expectedWorld) { return valid && !failed && world==expectedWorld; }
+    boolean beamInView(double x,double bottom,double z,double top) {
+        // Use the same one-block envelope as beamBounds, including beams that cross the eye plane.
+        return ModelBounds.intersectsView(nativeMvp,x-nx-1,bottom-ny,z-nz-1,x-nx+1,top-ny,z-nz+1);
+    }
     boolean cameraOwned() { return owned() || vehiclesOwnLegacy(); }
     int cameraOwnedKinds() { return (owned()?1:0) | (vehiclesOwnLegacy()?2:0); }
     boolean cameraLocalVehicle(net.minecraft.entity.Entity entity) { return vehicles.localVehicle(entity); }

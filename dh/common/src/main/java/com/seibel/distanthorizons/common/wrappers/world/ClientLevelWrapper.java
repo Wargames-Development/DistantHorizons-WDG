@@ -191,8 +191,9 @@ public class ClientLevelWrapper implements IClientLevelWrapper
 				if (levelWrapper != null 
 					&& levelWrapper.level != clientLevel)
 				{
-					// We use the synchronized getter to prevent race conditions with markAccessed()
-					long inactiveTimeMs = currentTime - levelWrapper.getLastAccessTime();
+					// Only take a volatile snapshot under the shared map lock. The wrapper
+					// lock and the final inactivity check belong outside the lookup path.
+					long inactiveTimeMs = currentTime - levelWrapper.lastAccessTime;
 					if (inactiveTimeMs > INACTIVE_TIME_BEFORE_UNLOADED_IN_MS)
 					{
 						levelsToUnload.add(levelWrapper);
@@ -269,38 +270,34 @@ public class ClientLevelWrapper implements IClientLevelWrapper
 	public static IClientLevelWrapper getWrapper(
 		@Nullable #if MC_VER <= MC_1_12_2 WorldClient #else ClientLevel #endif level, boolean bypassLevelKeyManager)
 	{
-		if (!bypassLevelKeyManager)
+		if (level == null)
 		{
-			if (level == null)
-			{
-				return null;
-			}
-			
+			return null;
+		}
+		if (!bypassLevelKeyManager && KEYED_CLIENT_LEVEL_MANAGER.isEnabled())
+		{
 			// used if the client is connected to a server that defines the currently loaded level
-			IServerKeyedClientLevel overrideLevel = KEYED_CLIENT_LEVEL_MANAGER.getServerKeyedLevel(getWrapper(level, true));
-			if (overrideLevel != null)
+			IClientLevelWrapper base = getWrapper(level, true);
+			IServerKeyedClientLevel overrideLevel = KEYED_CLIENT_LEVEL_MANAGER.getServerKeyedLevel(base);
+			if (overrideLevel == null || overrideLevel == base)
 			{
-				// if the currently loaded level wrapper doesn't match what's incoming, unload it
-				WeakReference<ClientLevelWrapper> levelRef = LEVEL_WRAPPER_REF_BY_CLIENT_LEVEL.get(level);
-				if (levelRef != null 
-					&& levelRef.get() != overrideLevel)
+				return base;
+			}
+			// A different server key replaces the previous wrapper for this world.
+			WeakReference<ClientLevelWrapper> currentRef = LEVEL_WRAPPER_REF_BY_CLIENT_LEVEL.get(level);
+			ClientLevelWrapper current = currentRef != null ? currentRef.get() : null;
+			if (current != overrideLevel)
+			{
+				if (current != null)
 				{
-					ClientLevelWrapper levelWrapper = levelRef.get();
-					if (levelWrapper != null)
-					{
-						levelWrapper.tryUnloadFromWorld();
-					}
-					levelRef = null;
+					current.tryUnloadFromWorld();
 				}
-				
-				if (levelRef == null 
-					&& overrideLevel instanceof ClientLevelWrapper)
+				if (overrideLevel instanceof ClientLevelWrapper)
 				{
 					LEVEL_WRAPPER_REF_BY_CLIENT_LEVEL.put(level, new WeakReference<>((ClientLevelWrapper) overrideLevel));
 				}
-				
-				return overrideLevel;
 			}
+			return overrideLevel;
 		}
 		
 		

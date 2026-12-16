@@ -45,6 +45,10 @@ final class ActorCameraOriginChecks {
                 double x=9793+step*partial,y=185+step*2*partial,z=-2179-step*partial;
                 DhVec3d terrainOrigin=new DhVec3d(x+2,y+1,z-4);
                 require(renderer.snapshotCamera(input,camera,terrainOrigin),"current actor camera accepted");checks++;
+                require(renderer.beamInView(x-2,y-10,z-4096,y+256),"distant beam ignores native far plane");checks++;
+                require(renderer.beamInView(x-2,y-10,z+4,y+256),"beam spanning the camera plane retained");checks++;
+                require(!renderer.beamInView(x-2,y-10,z+64,y+256),"beam behind camera culled");checks++;
+                require(!renderer.beamInView(x+512,y-10,z-64,y+256),"beam beyond view edge culled");checks++;
                 require(Math.abs(read(renderer,"nx")-x)<1e-8 && Math.abs(read(renderer,"ny")-y)<1e-8 && Math.abs(read(renderer,"nz")-z)<1e-8,
                     "actor snapshot uses current interpolation despite stale entity-render cache");checks++;
                 require(read(renderer,"dx")==terrainOrigin.x && read(renderer,"dy")==terrainOrigin.y && read(renderer,"dz")==terrainOrigin.z,

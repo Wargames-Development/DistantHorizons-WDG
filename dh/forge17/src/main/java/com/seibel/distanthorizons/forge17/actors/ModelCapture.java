@@ -31,7 +31,7 @@ public final class ModelCapture implements AutoCloseable {
     private int auxiliaryUniform,auxiliaryHeatUniform,auxiliaryDepthUniform,markerUniform,markerDepthUniform,markerTerrainDepthUniform,markerAnchorUniform;
     private boolean opaqueDepthOnly;private int opaqueDepthUniform;
     public void opaqueDepthOnly(boolean value) { opaqueDepthOnly=value; }
-    private int occludeWorldUniform;
+    private int occludeWorldUniform,beamDepthPixelsUniform;
     private int overlayDepthCopy,overlayDepthWidth,overlayDepthHeight;
     private boolean auxiliary,auxiliaryHeat;
     private float auxiliaryZ,auxiliaryOffset,auxiliaryEye,auxiliaryStart;
@@ -119,6 +119,7 @@ public final class ModelCapture implements AutoCloseable {
             try {
                 ensureShader();shader.bind();
                 shader.setUniform(opaqueDepthUniform,opaqueDepthOnly);shader.setUniform(occludeWorldUniform,true);shader.setUniform(markerUniform,false);
+                shader.setUniform(beamDepthPixelsUniform,false);
                 shader.setUniform(auxiliaryUniform,auxiliary);shader.setUniform(auxiliaryHeatUniform,auxiliaryHeat);
                 GL20.glUniform4f(auxiliaryDepthUniform,auxiliaryZ,auxiliaryOffset,auxiliaryEye,auxiliaryStart);
                 shader.setUniform(inverseUniform,inverseCapture);shader.setUniform(dhUniform,dhMvp);shader.setUniform(nativeUniform,nativeMvp);
@@ -163,6 +164,7 @@ public final class ModelCapture implements AutoCloseable {
         private int texture0,texture1,texture2,texture3;
         private int left,bottom,right,top;
         private boolean drawing,captureBound,compositing,uniformsReady,normalBlend;
+        private boolean singleBeam,beamDepthPixels;
         private SamplerBindings samplers;
 
         private OverlayPass(int target,int width,int height,DhApiMat4f dhMvp,DhApiMat4f nativeMvp,
@@ -172,6 +174,18 @@ public final class ModelCapture implements AutoCloseable {
         }
 
         public boolean begin(int left,int bottom,int right,int top,DhApiMat4f projection) {
+            if(singleBeam) throw new IllegalStateException("A single beam cannot share its depth snapshot");
+            return beginCapture(left,bottom,right,top,projection,true);
+        }
+
+        /** Only the beam's Z projection changes. Its native depth samples lie inside this scissor. */
+        public boolean beginSingleBeam(int left,int bottom,int right,int top,DhApiMat4f projection,boolean occlude) {
+            if(samplers!=null) throw new IllegalStateException("Expected an unused overlay pass");
+            singleBeam=true;
+            return beginCapture(left,bottom,right,top,projection,occlude);
+        }
+
+        private boolean beginCapture(int left,int bottom,int right,int top,DhApiMat4f projection,boolean occlude) {
             if(samplers==null) {
                 if(!LWJGL.isOpenGLVersionSupported(3,0)) return false;
                 mode=GL11.glGetInteger(GL11.GL_MATRIX_MODE);
@@ -185,7 +199,13 @@ public final class ModelCapture implements AutoCloseable {
                 texture0=textureBinding(0);texture1=textureBinding(1);
                 texture2=textureBinding(2);texture3=textureBinding(3);
                 GL13.glActiveTexture(activeTexture);
-                if(nativeDepth<=0) nativeDepth=copyOverlayDepth(target,width,height);
+                if(!occlude) nativeDepth=0;
+                else if(nativeDepth<=0) {
+                    beamDepthPixels=singleBeam;
+                    nativeDepth=singleBeam
+                        ?copyOverlayDepth(target,width,height,left,bottom,right,top)
+                        :copyOverlayDepth(target,width,height,0,0,width,height);
+                }
                 checkDepthFeedback(target,depth,terrain,nativeDepth);
             }
             this.left=left;this.bottom=bottom;this.right=right;this.top=top;
@@ -245,7 +265,8 @@ public final class ModelCapture implements AutoCloseable {
                 ensureShader();shader.bind();
                 if(!uniformsReady) {
                     shader.setUniform(dhUniform,dhMvp);shader.setUniform(nativeUniform,nativeMvp);
-                    shader.setUniform(reverseUniform,reverse);shader.setUniform(useNativeUniform,true);
+                    shader.setUniform(reverseUniform,reverse);shader.setUniform(useNativeUniform,nativeDepth>0);
+                    shader.setUniform(beamDepthPixelsUniform,beamDepthPixels);
                     shader.setUniform(opaqueDepthUniform,false);shader.setUniform(auxiliaryUniform,false);
                     shader.setUniform(sceneDepthUniform,false);shader.setUniform(storeSceneDepthUniform,false);
                     shader.setUniform(writeDepthUniform,false);shader.setUniform(reverseModelUniform,false);
@@ -298,7 +319,7 @@ public final class ModelCapture implements AutoCloseable {
         }
     }
 
-    private int copyOverlayDepth(int target,int width,int height) {
+    private int copyOverlayDepth(int target,int width,int height,int left,int bottom,int right,int top) {
         int read=GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
         GL11.glPushAttrib(GL11.GL_TEXTURE_BIT);
         try {
@@ -313,7 +334,7 @@ public final class ModelCapture implements AutoCloseable {
             if(width!=overlayDepthWidth || height!=overlayDepthHeight) {
                 GL11.glCopyTexImage2D(GL11.GL_TEXTURE_2D,0,GL14.GL_DEPTH_COMPONENT24,0,0,width,height,0);
                 overlayDepthWidth=width;overlayDepthHeight=height;
-            } else GL11.glCopyTexSubImage2D(GL11.GL_TEXTURE_2D,0,0,0,0,0,width,height);
+            } else GL11.glCopyTexSubImage2D(GL11.GL_TEXTURE_2D,0,left,bottom,left,bottom,right-left,top-bottom);
             return overlayDepthCopy;
         } finally {
             GL11.glPopAttrib();

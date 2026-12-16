@@ -104,6 +104,8 @@ public final class MarkerOverlayApi {
         ActorRenderer owner=ActorRenderer.INSTANCE;
         if(failed || owner==null || !owner.cameraReady(world)) return false;
         if(draw==null || !Double.isFinite(x+bottom+z+top) || top<=bottom || top-bottom>1000000 || beams.size()>=128) return true;
+        // Preserve the synchronous flush of any previously submitted glyphs.
+        if(pending.isEmpty() && !owner.beamInView(x,bottom,z,top)) return true;
         beams.add(new Beam(world,x,bottom,z,top,occlude,draw));draw();return true;
     }
     private static final DhApiMat4f beamProjection=new DhApiMat4f(),beamMvp=new DhApiMat4f(),beamInverse=new DhApiMat4f();
@@ -121,7 +123,11 @@ public final class MarkerOverlayApi {
             beamProjection.set(view.projection);
             beamProjection.m22=(float)(-(far+near)/(far-near));beamProjection.m23=(float)(-2*far*near/(far-near));
             beamMvp.set(beamProjection);beamMvp.multiply(view.view);if(!ModelProjection.inverse(beamMvp,beamInverse)) continue;
-            if(!pass.begin(beamRectangle[0],beamRectangle[1],beamRectangle[2],beamRectangle[3],beamProjection)) continue;
+            // Glyphs can sample outside a beam's scissor and need the complete scene depth.
+            boolean single=beams.size()==1 && pending.isEmpty();
+            if(single) {
+                if(!pass.beginSingleBeam(beamRectangle[0],beamRectangle[1],beamRectangle[2],beamRectangle[3],beamProjection,beam.occlude)) continue;
+            } else if(!pass.begin(beamRectangle[0],beamRectangle[1],beamRectangle[2],beamRectangle[3],beamProjection)) continue;
             try {
                 GL11.glMatrixMode(GL11.GL_MODELVIEW);GL11.glLoadMatrix(modelView);
                 GL11.glTranslated(-view.x,-view.y,-view.z);

@@ -15,6 +15,7 @@ uniform mat4 uNativeMvp;
 uniform vec3 uDhOriginOffset;
 uniform bool uDhReverseDepth;
 uniform bool uUseNativeDepth;
+uniform bool uBeamDepthPixels;
 uniform bool uWriteDhDepth;
 uniform bool uModelReverseDepth;
 uniform bool uMarkerOverlay;
@@ -100,7 +101,10 @@ void main() {
     if(uMarkerOverlay) nativePosition.z=uMarkerDepth;
     if(uOccludeWorld && uUseNativeDepth) {
         if(any(lessThan(nativePosition.xy,vec2(0.0))) || any(greaterThan(nativePosition.xy,vec2(1.0)))) discard;
-        float nativeDepth=texture(uNativeDepth,nativePosition.xy).r;
+        // The single-beam capture changes only Z. Avoid sampling stale pixels outside
+        // the copied rectangle due to roundoff in the inverse projection.
+        float nativeDepth=uBeamDepthPixels ? texelFetch(uNativeDepth,ivec2(gl_FragCoord.xy),0).r
+                                         : texture(uNativeDepth,nativePosition.xy).r;
         if(nativeDepth<1.0 && nativePosition.z>nativeDepth+0.00000006) discard;
     }
     if(uUseCloudDepth) {

@@ -18,6 +18,7 @@ import net.minecraft.world.WorldServer;
 
 /** Finest-data, nonblocking laser terrain query. No chunk loads, generation, packets or client claims. */
 public final class DhTerrainRayApi {
+    private static final org.apache.logging.log4j.Logger LOGGER=org.apache.logging.log4j.LogManager.getLogger("DistantHorizons");
     public static final int API_VERSION=1;
     public enum Result { CLEAR, BLOCKED, UNKNOWN }
     private static final Map<World,Cache> caches=new WeakHashMap<>();
@@ -87,6 +88,24 @@ public final class DhTerrainRayApi {
         boolean refreshDue(long now) { return future==null && now-created>=1_000_000_000L; }
         void discard() { if(future!=null) { future.whenComplete((source,error)->{if(source!=null)source.close();});future=null; } }
     }
+    // Keep file appenders off the query thread. Drop stale diagnostics if the disk stalls.
+    private static final class PendingDiagnostics {
+        private static final java.util.concurrent.ThreadPoolExecutor WRITER =
+                new java.util.concurrent.ThreadPoolExecutor(0, 1, 30L, java.util.concurrent.TimeUnit.SECONDS,
+                        new java.util.concurrent.ArrayBlockingQueue<>(1), task -> {
+                            Thread thread = new Thread(task, "DH terrain diagnostics");
+                            thread.setDaemon(true);
+                            return thread;
+                        }, new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy());
+
+        static void submit(String message) {
+            try {
+                WRITER.execute(() -> LOGGER.debug(message));
+            } catch (RuntimeException ignored) {
+                // A denied worker start must not fail a terrain query.
+            }
+        }
+    }
     private static final class Cache {
         final RayBlockShapes shapes=new RayBlockShapes();
         final LinkedHashMap<Long,Entry> entries=new LinkedHashMap<>(32,.75F,true);
@@ -96,9 +115,10 @@ public final class DhTerrainRayApi {
         final java.util.Set<String> unsupported=new java.util.LinkedHashSet<>();
         int unknown(int reason,int x,int y,int z) { this.reason=reason;lastX=x;lastY=y;lastZ=z;return -1; }
         void report(Result result,boolean client) {
-            long now=System.nanoTime();if(result!=Result.UNKNOWN || now-lastReport<1_000_000_000L) return;
+            if(result!=Result.UNKNOWN) return;
+            long now=System.nanoTime();if(now-lastReport<1_000_000_000L) return;
             lastReport=now;
-            org.apache.logging.log4j.LogManager.getLogger("DistantHorizons").info("DH laser pending ["+(client?"client":"server")+"]: reason="+reason+" cell="+lastX+","+lastY+","+lastZ+" cachedSections="+entries.size()+" unsupportedShapeCandidates="+unsupported);
+            if(LOGGER.isDebugEnabled()) PendingDiagnostics.submit("DH laser pending ["+(client?"client":"server")+"]: reason="+reason+" cell="+lastX+","+lastY+","+lastZ+" cachedSections="+entries.size()+" unsupportedShapeCandidates="+unsupported);
         }
         // Warm the rest of a rejected corridor within the same request budget.
         // This never authorises a hit: the next query still verifies every cell.
