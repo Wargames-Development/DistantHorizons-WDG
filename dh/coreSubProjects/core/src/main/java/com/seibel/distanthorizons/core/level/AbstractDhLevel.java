@@ -59,6 +59,7 @@ public abstract class AbstractDhLevel implements IDhLevel
 	/** if this is null then the other handler is probably null too, but just in case */
 	@Nullable
 	public ChunkHashRepo chunkHashRepo;
+	private ServerChunkHashCache serverHashes;
 	/** if this is null then the other handler is probably null too, but just in case */
 	@Nullable
 	public BeaconBeamRepo beaconBeamRepo;
@@ -100,6 +101,8 @@ public abstract class AbstractDhLevel implements IDhLevel
 			LOGGER.fatal("Unable to create ["+ChunkHashRepo.class.getSimpleName()+"], error: ["+e.getMessage()+"].", e);
 		}
 		this.chunkHashRepo = newChunkHashRepo;
+		this.serverHashes = this instanceof IDhServerLevel && newChunkHashRepo != null
+				? new ServerChunkHashCache(newChunkHashRepo) : null;
 		
 		
 		// beacon beam
@@ -230,6 +233,9 @@ public abstract class AbstractDhLevel implements IDhLevel
 						}
 						finally
 						{
+							// Discard pages on either commit or failure. A read racing a write
+							// must never republish the previous database state into the cache.
+							if (this.serverHashes != null) this.serverHashes.invalidate(updatedChunkPosSet);
 							dbConnection.rollback();
 							dbConnection.setAutoCommit(previousAutoCommit);
 						}
@@ -259,6 +265,7 @@ public abstract class AbstractDhLevel implements IDhLevel
 			return 0;
 		}
 		
+		if (this.serverHashes != null) return this.serverHashes.get(pos);
 		ChunkHashDTO dto = this.chunkHashRepo.getByKey(pos);
 		return (dto != null) ? dto.chunkHash : 0;
 	}
@@ -415,6 +422,7 @@ public abstract class AbstractDhLevel implements IDhLevel
 	{ 
 		if (this.chunkHashRepo != null)
 		{
+			if (this.serverHashes != null) this.serverHashes.close();
 			this.chunkHashRepo.close();
 		}
 		if (this.beaconBeamRepo != null)

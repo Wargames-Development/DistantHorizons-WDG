@@ -73,6 +73,7 @@ public class ChunkUpdateQueueManager implements AutoCloseable
 	private volatile boolean closed;
 	
 	private final ExecutorService queueingThread;
+	private long retryDispatchAt = System.nanoTime();
 	
 	public final ChunkPosQueue updateQueue;
 	public final ChunkPosQueue preUpdateQueue;
@@ -102,7 +103,7 @@ public class ChunkUpdateQueueManager implements AutoCloseable
 	
 	public ChunkUpdateQueueManager(String levelId)
 	{
-		this.updateQueue = new ChunkPosQueue();
+		this.updateQueue = new ChunkPosQueue(UPDATE_DEBOUNCE_NANOS);
 		this.preUpdateQueue = new ChunkPosQueue();
 		
 		this.queueingThread = ThreadUtil.makeSingleThreadPool("Chunk Update Queue ["+levelId+"]");
@@ -232,6 +233,7 @@ public class ChunkUpdateQueueManager implements AutoCloseable
 		}
 		
 		queue.addItem(pos,updateData);
+		this.notifyAll();
 		this.queuedChunkWrapperByChunkPos.put(pos, updateData.chunkWrapper); // replaces the queued chunk if present to use the new data
 		
 		remainingSlots = this.maxSize - this.getQueuedCount();
@@ -314,22 +316,25 @@ public class ChunkUpdateQueueManager implements AutoCloseable
 	
 	private void runQueueingLoop()
 	{
-		while (!Thread.interrupted())
+		while (!this.closed && !Thread.interrupted())
 		{
 			try
 			{
 				this.processQueue();
 				
-				// if the queue is empty, 
-				// reduce the rate that we check the queue again
-				if (this.updateQueue.isEmpty() 
-					&& this.preUpdateQueue.isEmpty())
+				// Enqueue and wait use the same monitor so a new pre-check cannot miss a wakeup.
+				synchronized (this)
 				{
-					Thread.sleep(PROCESS_QUEUE_DELAY_MS);
-					
-					// clean up to fix expired chunks not being cleaned up if the queue is empty
-					this.queuedChunkWrapperByChunkPos.cleanUp();
+					if (this.closed) return;
+					if (this.preUpdateQueue.isEmpty())
+					{
+						long now = System.nanoTime();
+						long delay = Math.max(this.updateQueue.nanosUntilReady(now), this.retryDispatchAt - now);
+						if (delay > 0L)
+							TimeUnit.NANOSECONDS.timedWait(this, Math.min(delay, TimeUnit.MILLISECONDS.toNanos(PROCESS_QUEUE_DELAY_MS)));
+					}
 				}
+				if (this.updateQueuesEmpty()) this.queuedChunkWrapperByChunkPos.cleanUp();
 			}
 			catch (InterruptedException ignored)
 			{
@@ -394,8 +399,7 @@ public class ChunkUpdateQueueManager implements AutoCloseable
 				int oldChunkHash = dhLevel.getChunkHash(chunkWrapper.getChunkPos()); // shouldn't happen on the render thread since it may take a few moments to run
 				int newChunkHash = chunkWrapper.getBlockBiomeHashCode();
 				
-				boolean hasNewChunkHash = (oldChunkHash != newChunkHash);
-				if (!hasNewChunkHash)
+				if (oldChunkHash != 0 && oldChunkHash == newChunkHash)
 				{
 					// do not update the chunk if the hash is the same
 					return;
@@ -416,7 +420,7 @@ public class ChunkUpdateQueueManager implements AutoCloseable
 
 	private synchronized ChunkUpdateData popRoutineChunk(ChunkPosQueue queue)
 	{
-		if (this.closed) return null;
+		if (this.closed || (queue == this.updateQueue && this.retryDispatchAt - System.nanoTime() > 0L)) return null;
 		ChunkUpdateData data = queue.popClosest();
 		if (data == null) return null;
 		DhChunkPos pos = data.chunkWrapper.getChunkPos();
@@ -434,15 +438,6 @@ public class ChunkUpdateQueueManager implements AutoCloseable
 		ChunkUpdateData updateData = this.popRoutineChunk(this.updateQueue);
 		if (updateData == null)
 		{
-			return;
-		}
-		
-		// wait for UPDATE_DEBOUNCE_NANOS before updating
-		// the chunk so we can make sure the neighbors are queued
-		long updateWaitNanoTime = System.nanoTime() - updateData.firstQueuedNanoTime;
-		if (updateWaitNanoTime < UPDATE_DEBOUNCE_NANOS)
-		{
-			this.requeueRoutineChunk(updateData);
 			return;
 		}
 		
@@ -473,7 +468,11 @@ public class ChunkUpdateQueueManager implements AutoCloseable
 	private synchronized void requeueRoutineChunk(ChunkUpdateData data)
 	{
 		DhChunkPos pos = data.chunkWrapper.getChunkPos();
-		if (!this.closed) this.updateQueue.addItem(pos, data);
+		if (!this.closed)
+		{
+			this.retryDispatchAt = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(PROCESS_QUEUE_DELAY_MS);
+			this.updateQueue.addItem(pos, data);
+		}
 		this.finishRoutineChunk(pos);
 	}
 	

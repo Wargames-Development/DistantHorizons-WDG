@@ -7,12 +7,18 @@ public class ChunkUpdateData
 {
 	public IChunkWrapper chunkWrapper;
 	public IDhLevel dhLevel;
-	public final long firstQueuedNanoTime = System.nanoTime();
+	public final long firstQueuedNanoTime;
 	
 	
 	public ChunkUpdateData(IChunkWrapper chunkWrapper, IDhLevel dhLevel)
 	{
+		this(chunkWrapper, dhLevel, System.nanoTime());
+	}
+
+	ChunkUpdateData(IChunkWrapper chunkWrapper, IDhLevel dhLevel, long firstQueuedNanoTime)
+	{
 		this.chunkWrapper = chunkWrapper;
 		this.dhLevel = dhLevel;
+		this.firstQueuedNanoTime = firstQueuedNanoTime;
 	}
 }

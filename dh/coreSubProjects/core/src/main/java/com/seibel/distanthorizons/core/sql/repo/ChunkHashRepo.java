@@ -54,6 +54,39 @@ public class ChunkHashRepo extends AbstractDhRepo<DhChunkPos, ChunkHashDTO>
 	
 	@Override 
 	public String getTableName() { return "ChunkHash"; }
+
+	/** One indexed read for an aligned 8x8 square. Missing hashes keep the existing zero sentinel. */
+	@Nullable
+	public int[] readHashPage(int minX, int minZ)
+	{
+		// Enumerate X so SQLite can constrain both components of the (X,Z) primary key.
+		String sql = "SELECT ChunkPosX, ChunkPosZ, ChunkHash FROM ChunkHash "
+				+ "WHERE ChunkPosX IN (?,?,?,?,?,?,?,?) AND ChunkPosZ BETWEEN ? AND ?";
+		try (PreparedStatement statement = this.createPreparedStatement(sql))
+		{
+			if (statement == null) return null;
+			for (int i = 0; i < 8; i++) statement.setInt(i + 1, minX + i);
+			statement.setInt(9, minZ);
+			statement.setInt(10, minZ + 7);
+			try (ResultSet rows = this.query(statement))
+			{
+				if (rows == null) return null;
+				int[] hashes = new int[64];
+				while (rows.next())
+				{
+					int x = rows.getInt(1) - minX;
+					int z = rows.getInt(2) - minZ;
+					hashes[z * 8 + x] = rows.getInt(3);
+				}
+				return hashes;
+			}
+		}
+		catch (SQLException e)
+		{
+			LOGGER.warn("Unable to read chunk hashes at ["+minX+","+minZ+"].", e);
+			return null;
+		}
+	}
 	
 	@Override
 	protected String CreateParameterizedWhereString() { return "ChunkPosX = ? AND ChunkPosZ = ?"; }

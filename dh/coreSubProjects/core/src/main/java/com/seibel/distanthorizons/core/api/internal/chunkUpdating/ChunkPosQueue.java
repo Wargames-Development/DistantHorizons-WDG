@@ -4,130 +4,104 @@ import com.seibel.distanthorizons.core.pos.DhChunkPos;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Comparator;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.PriorityBlockingQueue;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.NavigableSet;
+import java.util.TreeSet;
 
+/** Keep waiting positions eligible for eviction but out of nearest-ready selection. */
 public class ChunkPosQueue
 {
-	private final PriorityBlockingQueue<DhChunkPos> closestQueue;
-	private final PriorityBlockingQueue<DhChunkPos> furthestQueue;
-	private final ConcurrentHashMap<DhChunkPos, ChunkUpdateData> updateDataByChunkPos;
-	
-	private DhChunkPos center;
-	
-	
-	
-	//=============//
-	// constructor //
-	//=============//
-	
-	public ChunkPosQueue()
+	private final long delayNanos;
+	private final Map<DhChunkPos, ChunkUpdateData> entries = new HashMap<>();
+	private DhChunkPos center = new DhChunkPos(0, 0);
+	private final Comparator<DhChunkPos> coordinates = Comparator.comparingInt(DhChunkPos::getX)
+			.thenComparingInt(DhChunkPos::getZ);
+	private final Comparator<DhChunkPos> distance = Comparator
+			.comparingDouble((DhChunkPos pos) -> pos.squaredDistance(this.center)).thenComparing(coordinates);
+	private final NavigableSet<DhChunkPos> byDistance = new TreeSet<>(distance);
+	private final NavigableSet<DhChunkPos> ready;
+	// A timestamp is immutable for as long as its position is indexed.
+	private final NavigableSet<DhChunkPos> waiting = new TreeSet<>(Comparator
+			.comparingLong((DhChunkPos pos) -> entries.get(pos).firstQueuedNanoTime).thenComparing(coordinates));
+
+	public ChunkPosQueue() { this(0L); }
+
+	ChunkPosQueue(long delayNanos)
 	{
-		this.closestQueue = new PriorityBlockingQueue<>(500, Comparator.comparingDouble(pos -> pos.squaredDistance(this.center)));
-		this.furthestQueue = new PriorityBlockingQueue<>(500, Comparator.comparingDouble(pos -> ((DhChunkPos)pos).squaredDistance(this.center)).reversed());
-		this.updateDataByChunkPos = new ConcurrentHashMap<>();
-		// defaulting to 0,0 is fine since it'll be updated once we start adding items 
-		this.center = new DhChunkPos(0, 0);
+		this.delayNanos = delayNanos;
+		this.ready = delayNanos == 0L ? byDistance : new TreeSet<>(distance);
 	}
-	
-	
-	
-	//==============//
-	// list methods //
-	//==============//
-	
-	public boolean contains(DhChunkPos pos) { return this.updateDataByChunkPos.containsKey(pos); }
-	
+
+	public synchronized boolean contains(DhChunkPos pos) { return entries.containsKey(pos); }
+	public synchronized int getQueuedCount() { return entries.size(); }
+	public synchronized boolean isEmpty() { return entries.isEmpty(); }
+
 	public synchronized void clear()
 	{
-		this.updateDataByChunkPos.clear();
-		this.closestQueue.clear();
-		this.furthestQueue.clear();
+		waiting.clear();
+		ready.clear();
+		byDistance.clear();
+		entries.clear();
 	}
-	
+
 	public synchronized void addItem(DhChunkPos pos, ChunkUpdateData updateData)
 	{
-		if (this.updateDataByChunkPos.containsKey(pos))
-		{
-			// Chunk is already present in queue, no need to insert
-			return;
-		}
-		this.updateDataByChunkPos.put(pos, updateData);
-		this.closestQueue.add(pos);
-		this.furthestQueue.add(pos);
+		if (entries.putIfAbsent(pos, updateData) != null) return;
+		byDistance.add(pos);
+		if (delayNanos != 0L) waiting.add(pos);
 	}
-	
-	public int getQueuedCount() { return this.updateDataByChunkPos.size(); }
 
 	public synchronized void remove(DhChunkPos pos)
 	{
-		if (this.updateDataByChunkPos.remove(pos) == null) return;
-		this.closestQueue.remove(pos);
-		this.furthestQueue.remove(pos);
+		if (!entries.containsKey(pos)) return;
+		if (!waiting.remove(pos)) ready.remove(pos);
+		if (ready != byDistance) byDistance.remove(pos);
+		entries.remove(pos);
 	}
-	
-	public boolean isEmpty() { return this.updateDataByChunkPos.isEmpty(); }
-	
-	
-	
-	//==================//
-	// position methods //
-	//==================//
-	
+
 	public synchronized void setCenter(DhChunkPos newCenter)
 	{
-		// if the rebuild time takes too long 
-		// (in James' testing a queue of 500 items only took around 0.1 milliseconds)
-		// this equation could be changed to only update after moving 2 or 4 chunks from the center
-		if (newCenter.equals(this.center))
+		if (newCenter.equals(center)) return;
+		center = newCenter;
+		ready.clear();
+		byDistance.clear();
+		for (DhChunkPos pos : entries.keySet())
 		{
-			return;
-		}
-		
-		this.center = newCenter;
-		
-		// rebuild the priority queues to match the new center
-		this.closestQueue.clear();
-		this.furthestQueue.clear();
-		for (DhChunkPos pos : this.updateDataByChunkPos.keySet())
-		{
-			this.closestQueue.add(pos);
-			this.furthestQueue.add(pos);
+			byDistance.add(pos);
+			if (ready != byDistance && !waiting.contains(pos)) ready.add(pos);
 		}
 	}
-	
-	public synchronized ChunkUpdateData popClosest()
+
+	synchronized long nanosUntilReady(long now)
 	{
-		if (this.closestQueue.isEmpty())
-		{
-			return null;
-		}
-		
-		DhChunkPos closest = this.closestQueue.poll();
-		if (closest == null)
-		{
-			return null;
-		}
-		
-		this.furthestQueue.remove(closest);
-		return this.updateDataByChunkPos.remove(closest);
+		if (!ready.isEmpty()) return 0L;
+		if (waiting.isEmpty()) return Long.MAX_VALUE;
+		return Math.max(0L, delayNanos - (now - entries.get(waiting.first()).firstQueuedNanoTime));
 	}
+
+	@Nullable
+	public ChunkUpdateData popClosest() { return popClosest(System.nanoTime()); }
+
+	@Nullable
+	synchronized ChunkUpdateData popClosest(long now)
+	{
+		while (!waiting.isEmpty() && now - entries.get(waiting.first()).firstQueuedNanoTime >= delayNanos)
+		{
+			ready.add(waiting.pollFirst());
+		}
+		DhChunkPos pos = ready.pollFirst();
+		if (pos == null) return null;
+		if (ready != byDistance) byDistance.remove(pos);
+		return entries.remove(pos);
+	}
+
 	@Nullable
 	public synchronized ChunkUpdateData popFurthest()
 	{
-		if (this.furthestQueue.isEmpty())
-		{
-			return null;
-		}
-		
-		DhChunkPos furthest = this.furthestQueue.poll();
-		if (furthest == null)
-		{
-			return null;
-		}
-		
-		this.closestQueue.remove(furthest);
-		return this.updateDataByChunkPos.remove(furthest);
+		DhChunkPos pos = byDistance.pollLast();
+		if (pos == null) return null;
+		if (ready != byDistance && !waiting.remove(pos)) ready.remove(pos);
+		return entries.remove(pos);
 	}
 }
-		
