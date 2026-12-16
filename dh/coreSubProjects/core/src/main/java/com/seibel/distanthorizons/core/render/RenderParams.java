@@ -48,6 +48,8 @@ public class RenderParams extends DhApiRenderParam
 	public DhVec3d exactCameraPosition;
 	/** @see DhRenderState#vanillaFogEnabled */
 	public boolean vanillaFogEnabled;
+	/** @see DhRenderState#waterFogDensity */
+	public float waterFogDensity = -1.0f;
 	
 	public boolean hasBeenValidated = false;
 	
@@ -94,6 +96,7 @@ public class RenderParams extends DhApiRenderParam
 		}
 		
 		this.vanillaFogEnabled = renderState.vanillaFogEnabled;
+		this.waterFogDensity = renderState.waterFogDensity;
 		
 		this.apiCopy.update(this);
 	}

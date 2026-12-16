@@ -84,11 +84,8 @@ import net.minecraft.client.renderer.entity.RenderManager;
 import net.minecraft.client.shader.Framebuffer;
 #if MC_VER <= MC_1_7_10
 import com.seibel.distanthorizons.common.backports.Camera;
-import net.minecraft.block.Block;
 import net.minecraft.potion.Potion;
-import net.minecraft.util.MathHelper;
 import net.minecraft.util.Vec3;
-import net.minecraftforge.fluids.IFluidBlock;
 import org.joml.Vector3d;
 #else
 import net.minecraft.block.state.IBlockState;
@@ -724,20 +721,16 @@ public class MinecraftRenderWrapper implements IMinecraftRenderWrapper
 		#endif
 	}
 	
+	#if MC_VER <= MC_1_7_10
+	/** Forge supplies the projected viewpoint before vanilla fog cancellation and each LOD pass. */
+	public boolean specialFog;
+	#endif
+
 	@Override
 	public boolean isFogStateSpecial()
 	{
 		#if MC_VER <= MC_1_7_10
-		DhVec3d cameraPos = this.getCameraExactPosition();
-		
-		Block fluidBlock = MC.renderViewEntity.worldObj.getBlock(
-			MathHelper.floor_double(cameraPos.x),
-			MathHelper.floor_double(cameraPos.y),
-			MathHelper.floor_double(cameraPos.z));
-		
-		return this.playerHasBlindingEffect() 
-			|| fluidBlock.getMaterial().isLiquid() 
-			|| fluidBlock instanceof IFluidBlock;
+		return this.specialFog;
 		#elif MC_VER <= MC_1_12_2
 		BlockPos blockPos = new BlockPos(MC.getRenderViewEntity().getPositionEyes(MC.getRenderPartialTicks()));
 		IBlockState fluidState = MC.getRenderViewEntity().world.getBlockState(blockPos);

@@ -15,18 +15,24 @@
 
 package com.seibel.distanthorizons.forge17;
 
+import net.minecraft.block.material.Material;
 import net.minecraft.client.Minecraft;
+import net.minecraft.enchantment.EnchantmentHelper;
+import net.minecraft.potion.Potion;
 import com.seibel.distanthorizons.forge17.effects.DistantSmokeRenderer;
 import net.minecraft.client.shader.Framebuffer;
 import net.minecraft.world.World;
 import net.minecraft.world.chunk.Chunk;
+import net.minecraftforge.client.event.EntityViewRenderEvent;
 import net.minecraftforge.client.event.RenderGameOverlayEvent;
+import net.minecraftforge.fluids.IFluidBlock;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.entity.player.PlayerInteractEvent;
 
 import com.seibel.distanthorizons.common.AbstractModInitializer;
 import com.seibel.distanthorizons.common.util.ProxyUtil;
 import com.seibel.distanthorizons.common.wrappers.chunk.ChunkWrapper;
+import com.seibel.distanthorizons.common.wrappers.minecraft.MinecraftRenderWrapper;
 import com.seibel.distanthorizons.core.api.internal.ClientApi;
 import com.seibel.distanthorizons.core.api.internal.ServerApi;
 import com.seibel.distanthorizons.core.api.internal.SharedApi;
@@ -39,6 +45,7 @@ import com.seibel.distanthorizons.core.wrapperInterfaces.minecraft.IMinecraftCli
 import com.seibel.distanthorizons.core.wrapperInterfaces.world.ILevelWrapper;
 
 import cpw.mods.fml.common.FMLCommonHandler;
+import cpw.mods.fml.common.eventhandler.EventPriority;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.InputEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
@@ -93,6 +100,33 @@ public class ForgeClientProxy implements AbstractModInitializer.IEventProxy
 	
 	
 	
+    // Forge already resolved the projected viewpoint and liquid level for this setupFog pass.
+    // RenderFogEvent alone misses water, lava and blindness in 1.7.10.
+    @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
+    public void onFogDensity(EntityViewRenderEvent.FogDensity event)
+    {
+        Material material = event.block.getMaterial();
+        boolean blind = event.entity.isPotionActive(Potion.blindness);
+        MinecraftRenderWrapper.INSTANCE.specialFog = blind || material.isLiquid() || event.block instanceof IFluidBlock;
+        float density = -1.0f;
+        if (material == Material.water && !blind)
+        {
+            // Forge uses event.density only on cancellation. Otherwise match EntityRenderer.setupFog.
+            if (event.isCanceled())
+            {
+                density = event.density;
+            }
+            else
+            {
+                density = event.entity.isPotionActive(Potion.waterBreathing)
+                    ? 0.05f : 0.1f - EnchantmentHelper.getRespiration(event.entity) * 0.03f;
+            }
+        }
+        ClientApi.RENDER_STATE.waterFogDensity = Float.isFinite(density) && density >= 0.0f ? density : -1.0f;
+        // Keep the existing fog toggle for non-water passes. Shader overrides still take priority.
+        ClientApi.RENDER_STATE.vanillaFogEnabled = ClientApi.RENDER_STATE.waterFogDensity >= 0.0f;
+    }
+
     //==============//
     // chunk events //
     //==============//

@@ -9,6 +9,7 @@ import com.seibel.distanthorizons.api.methods.events.sharedParameterObjects.DhAp
 import com.seibel.distanthorizons.core.config.Config;
 import com.seibel.distanthorizons.core.dependencyInjection.SingletonInjector;
 import com.seibel.distanthorizons.core.render.RenderParams;
+import com.seibel.distanthorizons.core.util.LodUtil;
 import com.seibel.distanthorizons.core.wrapperInterfaces.minecraft.IMinecraftRenderWrapper;
 
 import java.awt.*;
@@ -34,6 +35,13 @@ public class FogRenderParamFactory
 	/** returns a cached object to reduce GC pressure */
 	public static DhApiBeforeFogRenderEvent.EventParam getRenderParam(RenderParams renderParams)
 	{
+		if (renderParams.waterFogDensity >= 0.0f)
+		{
+			EVENT_PARAM.update(renderParams, waterFog(MC_RENDER.getFogColor(renderParams.partialTicks),
+				renderParams.waterFogDensity, Config.Client.Advanced.Graphics.Quality.lodChunkRenderDistanceRadius.get()));
+			return EVENT_PARAM;
+		}
+
 		Color fogColor = getFogColor(renderParams.partialTicks);
 		
 		// far fog
@@ -57,7 +65,7 @@ public class FogRenderParamFactory
 		float heightFogMax = Config.Client.Advanced.Graphics.Fog.HeightFog.heightFogMax.get();
 		float heightFogDensity = Config.Client.Advanced.Graphics.Fog.HeightFog.heightFogDensity.get();
 		
-		// override fog if underwater
+		// Keep full fog for blindness, lava and other special states.
 		if (MC_RENDER.isFogStateSpecial())
 		{
 			// hide everything behind fog
@@ -90,6 +98,16 @@ public class FogRenderParamFactory
 		return EVENT_PARAM;
 	}
 	
+	static DhApiFogRenderParam waterFog(Color color, float densityPerBlock, int radiusChunks)
+	{
+		// The shader normalizes distance by the LOD radius. Undo that scaling for GL_EXP water fog.
+		float density = densityPerBlock * (radiusChunks * LodUtil.CHUNK_WIDTH);
+		return new DhApiFogRenderParam(color,
+			EDhApiFogFalloff.EXPONENTIAL, 0.0f, 1.0f, 0.0f, 1.0f, density,
+			EDhApiFogFalloff.LINEAR, EDhApiHeightFogMixMode.SPHERICAL, EDhApiHeightFogDirection.ABOVE_AND_BELOW_CAMERA,
+			0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f);
+	}
+
 	private static Color getFogColor(float partialTicks)
 	{
 		Color fogColor;

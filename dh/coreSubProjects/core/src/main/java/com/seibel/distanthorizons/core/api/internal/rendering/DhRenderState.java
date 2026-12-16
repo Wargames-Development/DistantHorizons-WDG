@@ -39,6 +39,8 @@ public class DhRenderState
 	 * to look correct.
 	 */
 	public boolean vanillaFogEnabled = false;
+	/** Exponential water fog density per block, or -1 when the camera has no water fog. */
+	public float waterFogDensity = -1.0f;
 	
 	
 	
