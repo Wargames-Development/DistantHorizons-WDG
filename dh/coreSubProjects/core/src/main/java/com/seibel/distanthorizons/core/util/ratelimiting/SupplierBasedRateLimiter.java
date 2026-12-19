@@ -3,6 +3,7 @@ package com.seibel.distanthorizons.core.util.ratelimiting;
 import com.google.common.annotations.Beta;
 import com.google.common.util.concurrent.RateLimiter;
 
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -21,7 +22,8 @@ public class SupplierBasedRateLimiter<TFailObject>
 	private final Supplier<Integer> maxRateSupplier;
 	private final Consumer<TFailObject> onFailureConsumer;
 	
-	private final RateLimiter rateLimiter = RateLimiter.create(/*permits per second*/Double.POSITIVE_INFINITY);
+	private RateLimiter rateLimiter;
+	private long resumeAtNanos = System.nanoTime();
 	
 	
 	
@@ -47,29 +49,50 @@ public class SupplierBasedRateLimiter<TFailObject>
 	public boolean tryAcquire() { return this.tryAcquire(null, 1); }
 	public boolean tryAcquire(TFailObject failContext, int permits)
 	{
-		this.rateLimiter.setRate(this.maxRateSupplier.get());
-		
-		if (!this.rateLimiter.tryAcquire(permits))
+		synchronized (this)
 		{
-			this.onFailureConsumer.accept(failContext);
-			return false;
+			RateLimiter limiter = this.currentLimiter();
+			if (limiter != null && limiter.tryAcquire(permits)) return true;
 		}
-		
-		return true;
+		this.onFailureConsumer.accept(failContext);
+		return false;
 	}
 	
-	/** can be used to prevent any locks from being acquired for one second */
-	public void acquireAll() { int ignored = this.acquireOrDrain(Integer.MAX_VALUE); }
-	/** @return the number of locks acquired */
-	public int acquireOrDrain(int requestedPermits)
+	/** Back off for one second without occupying a network worker or banking a retry burst. */
+	public synchronized void acquireAll()
 	{
-		this.rateLimiter.setRate(this.maxRateSupplier.get());
-		
+		this.rateLimiter = null;
+		this.resumeAtNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+	}
+
+	// Called under this limiter's lock. The queue's session is unavailable during construction.
+	// Guava 17 rescales an infinite initial bucket to NaN, making every tryAcquire succeed.
+	private RateLimiter currentLimiter()
+	{
+		if (this.rateLimiter == null)
+		{
+			if (System.nanoTime() - this.resumeAtNanos < 0) return null;
+			this.rateLimiter = RateLimiter.create(this.maxRateSupplier.get());
+		}
+		else
+		{
+			this.rateLimiter.setRate(this.maxRateSupplier.get());
+		}
+		return this.rateLimiter;
+	}
+
+	/** @return the number of locks acquired */
+	public synchronized int acquireOrDrain(int requestedPermits)
+	{
+		RateLimiter limiter = this.currentLimiter();
+		if (limiter == null) return 0;
+
+		// Guava's bursty limiter stores up to one second of permits plus one fresh acquisition.
+		long limit = Math.min(requestedPermits, Math.round(limiter.getRate()) + 1);
 		int acquiredCount = 0;
-		while (requestedPermits > 0 && this.rateLimiter.tryAcquire())
+		while (acquiredCount < limit && limiter.tryAcquire())
 		{
 			acquiredCount++;
-			requestedPermits--;
 		}
 		return acquiredCount;
 	}

@@ -409,6 +409,7 @@ public final class EffectCoreChecks
     }
     public static void main(String[] args)
     {
+        checks += com.seibel.distanthorizons.forge17.RenderHelperChecks.run();
         for(String style:new String[]{"dhBody","dhBlast"}) {
             TrailSample visual=sample();visual.family=TrailSample.HBM;visual.style=style;visual.slot=style.equals("dhBody")?7:6;visual.count=1;
             ByteBuf wire=Unpooled.buffer();
