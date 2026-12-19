@@ -25,6 +25,7 @@ import com.seibel.distanthorizons.common.wrappers.modAccessor.IHodgePodgeCommonA
 import com.seibel.distanthorizons.common.wrappers.modAccessor.IRpleCommonAccessor;
 import com.seibel.distanthorizons.core.wrapperInterfaces.modAccessor.*;
 import com.seibel.distanthorizons.core.wrapperInterfaces.modLoader.IForgeMain;
+import com.seibel.distanthorizons.coreapi.ModInfo;
 import com.seibel.distanthorizons.forge17.modAccessor.*;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.World;
@@ -51,7 +52,7 @@ import cpw.mods.fml.relauncher.Side;
  * If you are looking for the real start of the mod
  * check out the ClientProxy.
  */
-@Mod(modid = "distanthorizons", name = "DistantHorizons", dependencies = "after:angelica;", acceptableRemoteVersions = "*")
+@Mod(modid = ModInfo.ID, name = "DistantHorizons", dependencies = "after:angelica;")
 public class ForgeMain extends AbstractModInitializer implements IForgeMain
 {
 
@@ -83,6 +84,14 @@ public class ForgeMain extends AbstractModInitializer implements IForgeMain
 	//=======//
 	//region
 	
+    @NetworkCheckHandler
+    public boolean checkRemoteVersion(Map<String, String> remoteVersions, Side remoteSide)
+    {
+        // DH is optional on either side. When present, compare the full build advertised by FML.
+        return !remoteVersions.containsKey(ModInfo.ID)
+            || Loader.instance().getIndexedModList().get(ModInfo.ID).getVersion().equals(remoteVersions.get(ModInfo.ID));
+    }
+
     @Mod.EventHandler
     public void init(FMLInitializationEvent event)
     {
